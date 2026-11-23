@@ -1,0 +1,374 @@
+package cache
+
+import (
+	"bytes"
+	"math/rand/v2"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestCache_Get(t *testing.T) {
+	testData := []struct {
+		name   string
+		data   []byte
+		wantOK bool
+	}{
+		{name: "c1", data: []byte("ccc1"), wantOK: true},
+		{name: "c2", data: []byte("ccc2"), wantOK: true},
+		{name: "c3", data: []byte("ccc3"), wantOK: true},
+		{name: "c4", data: []byte("ccc4"), wantOK: true},
+		{name: "c5", data: []byte("ccc5"), wantOK: true},
+		{name: "zzz", data: nil, wantOK: false},
+	}
+
+	cache := NewCache(300)
+	defer cache.Close()
+
+	for _, item := range testData {
+		if item.wantOK && item.data != nil {
+			cache.Set(item.name, item.data, 30*time.Second)
+		}
+	}
+
+	for _, val := range testData {
+		t.Run(val.name, func(t *testing.T) {
+			if got, ok := cache.Get(val.name); !bytes.Equal(got, val.data) || ok != val.wantOK {
+				t.Errorf("Get(%s) = %q, want %q", val.name, got, val.data)
+			}
+		})
+	}
+}
+
+func TestCache_Set(t *testing.T) {
+	testData := []struct {
+		name   string
+		data   []byte
+		wantOK bool
+	}{
+		{name: "c1", data: []byte("ccc1"), wantOK: true},
+		{name: "c2", data: []byte("ccc2"), wantOK: true},
+		{name: "c3", data: []byte("ccc3"), wantOK: true},
+		{name: "c4", data: []byte("ccc4"), wantOK: true},
+	}
+
+	cache := NewCache(300)
+	defer cache.Close()
+
+	for _, val := range testData {
+		t.Run("проверка установка Set", func(t *testing.T) {
+			if val.wantOK {
+				cache.Set(val.name, val.data, 30*time.Second)
+				if got, ok := cache.Get(val.name); !bytes.Equal(got, val.data) || ok != val.wantOK {
+					t.Errorf("Set(%s) = %q, want %q", val.name, got, val.data)
+				}
+			}
+		})
+	}
+
+	newVal := "123"
+	currentLen := cache.Len()
+	for _, item := range testData {
+		cache.Set(item.name, []byte(newVal), 30*time.Second)
+	}
+
+	for _, val := range testData {
+		t.Run("проверка перезапись Set", func(t *testing.T) {
+			if val.wantOK {
+				if got, ok := cache.Get(val.name); !bytes.Equal(got, []byte(newVal)) || ok != val.wantOK || cache.Len() != currentLen {
+					t.Errorf("Set(%s) = %q, want %q", val.name, got, newVal)
+				}
+			}
+		})
+	}
+}
+
+func TestCache_Delete(t *testing.T) {
+	dKey := "dKey"
+	cache := NewCache(3)
+	defer cache.Close()
+
+	cache.Set(dKey, []byte("asdfasdf"), 30*time.Second)
+
+	t.Run("проверка Delete ключ есть", func(t *testing.T) {
+		lenBefore := cache.Len()
+		cache.Delete(dKey)
+		lenAfter := cache.Len()
+		_, exist := cache.Get(dKey)
+		if lenAfter == lenBefore || exist {
+			t.Errorf("Delete error")
+		}
+	})
+	t.Run("проверка Delete ключа нет", func(t *testing.T) {
+		nokey := dKey + dKey + dKey
+		lenBefore := cache.Len()
+		cache.Delete(nokey)
+		lenAfter := cache.Len()
+		if lenAfter != lenBefore {
+			t.Errorf("Delete error")
+		}
+	})
+
+}
+
+func TestCache_Len(t *testing.T) {
+	t.Run("проверка Len", func(t *testing.T) {
+		cache := NewCache(3)
+		defer cache.Close()
+		cl := cache.Len()
+		if cl != 0 {
+			t.Errorf("Len() = %d, want 0", cl)
+		}
+	})
+}
+
+func TestCache_Mutation(t *testing.T) {
+	t.Run("проверка Mutation", func(t *testing.T) {
+		c := NewCache(3)
+		defer c.Close()
+		buf := []byte("hello")
+		c.Set("k", buf, 30*time.Second)
+		buf[0] = 'J'
+		current, _ := c.Get("k")
+
+		if bytes.Equal(current, buf) {
+			t.Errorf("Values equal. Cache value = %d, buf value = %d", current, buf)
+		}
+
+	})
+
+	t.Run("проверка Mutation", func(t *testing.T) {
+		c := NewCache(3)
+		defer c.Close()
+		c.Set("k", []byte("hello"), 30*time.Second)
+		current, _ := c.Get("k")
+		current[0] = 's'
+
+		newCurrent, _ := c.Get("k")
+
+		if current[0] == newCurrent[0] {
+			t.Errorf("Values equal. Cache value = %d, buf value = %d", current[0], newCurrent[0])
+		}
+	})
+}
+func TestCache_Concurrent(t *testing.T) {
+	count := 2000
+	t.Run("Race", func(t *testing.T) {
+		c := NewCache(3)
+		defer c.Close()
+		wg := sync.WaitGroup{}
+		wg.Add(count)
+		for index := range count {
+			go func() {
+				defer wg.Done()
+				s := strconv.Itoa(index)
+				c.Set("k"+s, []byte("hello"+s), 30*time.Second)
+				c.Get("k" + s)
+			}()
+		}
+		wg.Wait()
+	})
+}
+
+func TestCache_TTL(t *testing.T) {
+	testData := []struct {
+		name                 string
+		initTTL              time.Duration
+		checkFirstTTL        time.Duration
+		checkSecondTTL       time.Duration
+		checkSecondMustExist bool
+	}{
+		{
+			name:                 "TTL 5с",
+			initTTL:              5 * time.Second,
+			checkFirstTTL:        4 * time.Second,
+			checkSecondTTL:       6 * time.Second,
+			checkSecondMustExist: false,
+		},
+		{
+			name:                 "InfinityTTL",
+			initTTL:              InfinityTTL,
+			checkFirstTTL:        60 * time.Minute,
+			checkSecondTTL:       600000 * time.Minute,
+			checkSecondMustExist: true,
+		},
+		{
+			name:                 "UnsetTTL",
+			initTTL:              UnsetTTL,
+			checkFirstTTL:        29 * time.Minute,
+			checkSecondTTL:       31 * time.Minute,
+			checkSecondMustExist: false,
+		},
+	}
+
+	for _, value := range testData {
+		t.Run(value.name, func(t *testing.T) {
+			fakeC := fakeClock{fake: time.Now()}
+			c := newCache(3, &fakeC)
+			defer c.Close()
+			c.Set("k", []byte("hello"), value.initTTL)
+			fakeC.Advance(value.checkFirstTTL)
+			val, exist := c.Get("k")
+			if !exist {
+				t.Errorf("First ttl check. Val '%s' is exist: %v, want %v", val, exist, value.checkSecondMustExist)
+			}
+			fakeC.Advance(value.checkSecondTTL - value.checkFirstTTL)
+			val, exist = c.Get("k")
+			if exist != value.checkSecondMustExist {
+				t.Errorf("Second ttl check. Val '%s' is exist: %v, want %v", val, exist, value.checkSecondMustExist)
+			}
+		})
+	}
+}
+
+type fakeClock struct {
+	fake time.Time
+	mu   sync.Mutex
+}
+
+func (f *fakeClock) Advance(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fake = f.fake.Add(d)
+}
+
+func (f *fakeClock) Now() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fake
+}
+
+func TestCache_Close(t *testing.T) {
+	t.Run("Close", func(t *testing.T) {
+		c := NewCache(3)
+		ch := make(chan struct{})
+		go func() {
+			c.Close()
+			close(ch)
+		}()
+		ticker := time.NewTicker(1 * time.Second)
+		select {
+		case <-ticker.C:
+			t.Errorf("Close cache timeout")
+		case <-ch:
+			t.Log("Cache closed")
+		}
+		ticker.Stop()
+	})
+}
+
+func TestCache_Cleaner(t *testing.T) {
+	fakeC := fakeClock{fake: time.Now()}
+	c := newCache(3, &fakeC)
+	defer c.Close()
+	t.Run("Cleaner", func(t *testing.T) {
+		c.Set("k1", []byte("hello"), 5*time.Second)
+		c.Set("k2", []byte("hello"), InfinityTTL)
+
+		fakeC.Advance(6 * time.Second)
+		c.removeExpired()
+		l := c.Len()
+		if l != 1 {
+			t.Errorf("Cache len is not valid. Len %v, wait 1", l)
+		}
+	})
+}
+
+func TestCache_ПорядокВытеснения(t *testing.T) {
+	fakeC := fakeClock{fake: time.Now()}
+	cache := newCache(3, &fakeC)
+	defer cache.Close()
+	t.Run("Порядок вытеснения", func(t *testing.T) {
+		cache.Set("a", []byte("Ahello"), 5*time.Second)
+		cache.Set("b", []byte("Bhello"), 5*time.Second)
+		cache.Set("c", []byte("Chello"), 5*time.Second)
+
+		cache.Get("a")
+
+		cache.Set("d", []byte("Dhello"), 5*time.Second)
+
+		_, exist := cache.Get("b")
+
+		if exist {
+			t.Errorf("Cache contains b, but must not contains")
+		}
+
+		cl := cache.Len()
+		if cl != 3 {
+			t.Errorf("Cache len = %v, but want 3", cl)
+		}
+
+		_, aOK := cache.Get("a")
+		_, cOK := cache.Get("c")
+		_, dOK := cache.Get("d")
+		if !aOK || !cOK || !dOK {
+			t.Errorf("Cache contains a = %v, c = %v, d = %v", aOK, cOK, dOK)
+		}
+
+	})
+}
+
+func TestCache_Invariant(t *testing.T) {
+	fakeC := fakeClock{fake: time.Now()}
+	cache := newCache(5, &fakeC)
+	defer cache.Close()
+
+	ttt := 5 * time.Second
+
+	t.Run("Порядок вытеснения", func(t *testing.T) {
+		for index := range 1000 {
+			switch rand.IntN(3) {
+			case 0:
+				cache.Set(strconv.Itoa(index%9), []byte("hello"+strconv.Itoa(index)), ttt)
+				checkInvariant(t, cache)
+			case 1:
+				cache.Get(strconv.Itoa(index % 9))
+				checkInvariant(t, cache)
+			case 2:
+				cache.Delete(strconv.Itoa(index % 9))
+				checkInvariant(t, cache)
+			}
+		}
+	})
+}
+
+func checkInvariant(t *testing.T, c *Cache) {
+	t.Helper()
+	if len(c.cache) != c.data.Len() {
+		t.Fatalf("Cache len = %d, want %d", len(c.cache), c.data.Len())
+	}
+	for e := c.data.Front(); e != nil; e = e.Next() {
+		if c.cache[e.Value.(Data).key] != e {
+			t.Fatalf("Не выполнено условие:мапа по ключу этого узла указывает именно на этот узел %v  %v", c.cache[e.Value.(Data).key], e)
+		}
+	}
+}
+
+func TestCache_Set2(t *testing.T) {
+	fakeC := fakeClock{fake: time.Now()}
+	cache := newCache(3, &fakeC)
+	defer cache.Close()
+	t.Run("TestCache_Set2", func(t *testing.T) {
+		cache.Set("a", []byte("Ahello"), 300*time.Minute)
+		cache.Set("b", []byte("Bhello"), 5*time.Second)
+		cache.Set("c", []byte("Chello"), InfinityTTL)
+
+		fakeC.Advance(200 * time.Minute)
+
+		cache.Set("d", []byte("Dhello"), 5*time.Second)
+
+		cl := cache.Len()
+		if cl != 3 {
+			t.Errorf("Cache len = %v, but want 3", cl)
+		}
+
+		_, aOK := cache.Get("a")
+		_, cOK := cache.Get("c")
+		_, dOK := cache.Get("d")
+		if !aOK || !cOK || !dOK {
+			t.Errorf("Cache contains a = %v, c = %v, d = %v", aOK, cOK, dOK)
+		}
+
+	})
+}
