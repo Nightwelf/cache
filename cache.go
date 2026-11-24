@@ -2,6 +2,7 @@ package cache
 
 import (
 	"container/list"
+	"errors"
 	"sync"
 	"time"
 )
@@ -11,6 +12,13 @@ const (
 	UnsetTTL    time.Duration = 0
 )
 
+type ConfigCache struct {
+	Capacity        int
+	DefaultTTL      time.Duration
+	CleanerInterval time.Duration
+	Clock           Clock
+}
+
 type Data[K comparable, V any] struct {
 	key  K
 	data V
@@ -18,14 +26,12 @@ type Data[K comparable, V any] struct {
 }
 
 type Cache[K comparable, V any] struct {
-	cache      map[K]*list.Element
-	data       *list.List
-	max        int
-	defaultTTL time.Duration
-	mutex      sync.Mutex
-	clock      clock
-	cleaner    cleaner
-	clone      func(object V) V
+	cache   map[K]*list.Element
+	data    *list.List
+	mutex   sync.Mutex
+	cleaner cleaner
+	clone   func(object V) V
+	config  ConfigCache
 }
 
 type cleaner struct {
@@ -35,24 +41,53 @@ type cleaner struct {
 	wg     sync.WaitGroup
 }
 
-func NewCache[K comparable, V any](max int, clone func(object V) V) *Cache[K, V] {
-	return newCache[K, V](max, realClock{}, clone)
-}
-
-func newCache[K comparable, V any](max int, clk clock, clone func(object V) V) *Cache[K, V] {
+// NewCache при успешном выполнении возвращает кэш, при провале - ошибку
+// Передача 0 в конфигах - значения по умолчанию
+// Передача отрицательных значений в конфигах - ошибка
+// Передача nil в качестве часов - значение по умолчанию
+func NewCache[K comparable, V any](config ConfigCache, clone func(object V) V) (*Cache[K, V], error) {
 	cl := clone
 	if clone == nil {
 		cl = func(object V) V {
 			return object
 		}
 	}
+
+	c := config
+
+	switch {
+	case c.Capacity < 0:
+		return nil, errors.New("cache capacity must be positive")
+	case c.Capacity == 0:
+		c.Capacity = 100
+	default:
+	}
+
+	switch {
+	case c.CleanerInterval < 0:
+		return nil, errors.New("cleaner interval must be positive")
+	case c.CleanerInterval == 0:
+		c.CleanerInterval = time.Minute * 5
+	default:
+	}
+
+	switch {
+	case c.DefaultTTL < 0:
+		return nil, errors.New("default ttl must be positive")
+	case c.DefaultTTL == 0:
+		c.DefaultTTL = time.Minute * 30
+	default:
+	}
+
+	if c.Clock == nil {
+		c.Clock = realClock{}
+	}
+
 	cache := &Cache[K, V]{
-		cache:      make(map[K]*list.Element),
-		data:       list.New(),
-		max:        max,
-		defaultTTL: time.Minute * 30,
-		clock:      clk,
-		cleaner: cleaner{ticker: time.NewTicker(5 * time.Second),
+		cache:  make(map[K]*list.Element),
+		data:   list.New(),
+		config: c,
+		cleaner: cleaner{ticker: time.NewTicker(c.CleanerInterval),
 			stop: make(chan struct{}),
 		},
 		clone: cl,
@@ -70,11 +105,11 @@ func newCache[K comparable, V any](max int, clk clock, clone func(object V) V) *
 
 		}
 	}()
-	return cache
+	return cache, nil
 }
 
 func (c *Cache[K, V]) removeExpired() {
-	currentTime := c.clock.Now()
+	currentTime := c.config.Clock.Now()
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 	for k, v := range c.cache {
@@ -107,12 +142,19 @@ func (c *Cache[K, V]) Set(key K, data V, ttl time.Duration) {
 	if c.closed() {
 		return
 	}
+
+	item := Data[K, V]{
+		data: c.clone(data),
+		key:  key,
+	}
+
 	c.mutex.Lock()
+	defer c.mutex.Unlock()
 	oldPtr := c.cache[key]
-	if oldPtr == nil && c.data.Len() == c.max {
+	if oldPtr == nil && c.data.Len() == c.config.Capacity {
 		i := 0
 		deleted := false
-		currentTime := c.clock.Now()
+		currentTime := c.config.Clock.Now()
 		for _, val := range c.cache {
 			if i == 5 {
 				break
@@ -138,17 +180,12 @@ func (c *Cache[K, V]) Set(key K, data V, ttl time.Duration) {
 		}
 	}
 
-	item := Data[K, V]{
-		data: c.clone(data),
-		key:  key,
-	}
-
 	switch {
 	case ttl == InfinityTTL:
 	case ttl > UnsetTTL:
-		item.ttl = c.clock.Now().Add(ttl)
+		item.ttl = c.config.Clock.Now().Add(ttl)
 	default:
-		item.ttl = c.clock.Now().Add(c.defaultTTL)
+		item.ttl = c.config.Clock.Now().Add(c.config.DefaultTTL)
 	}
 
 	if oldPtr != nil {
@@ -157,8 +194,6 @@ func (c *Cache[K, V]) Set(key K, data V, ttl time.Duration) {
 
 	ptr := c.data.PushFront(item)
 	c.cache[key] = ptr
-
-	c.mutex.Unlock()
 }
 
 // Get Дает элемент и существует ли он
@@ -179,7 +214,7 @@ func (c *Cache[K, V]) Get(key K) (V, bool) {
 
 	item := refToItem.Value.(Data[K, V])
 
-	if !item.ttl.IsZero() && c.clock.Now().After(item.ttl) {
+	if !item.ttl.IsZero() && c.config.Clock.Now().After(item.ttl) {
 		delete(c.cache, key)
 		c.data.Remove(refToItem)
 		return zero, false
@@ -225,7 +260,7 @@ func (c *Cache[K, V]) closed() bool {
 	}
 }
 
-type clock interface {
+type Clock interface {
 	Now() time.Time
 }
 

@@ -10,6 +10,13 @@ import (
 	"time"
 )
 
+var config = ConfigCache{
+	Capacity:        100,
+	DefaultTTL:      30 * time.Minute,
+	CleanerInterval: 5 * time.Minute,
+	Clock:           realClock{},
+}
+
 func TestCache_Get(t *testing.T) {
 	testData := []struct {
 		name   string
@@ -24,7 +31,10 @@ func TestCache_Get(t *testing.T) {
 		{name: "zzz", data: nil, wantOK: false},
 	}
 
-	cache := NewCache[string, []byte](300, slices.Clone)
+	cache, err := NewCache[string, []byte](config, slices.Clone)
+	if err != nil {
+		t.Fatalf("NewCache[string, []byte]: %v", err)
+	}
 	defer cache.Close()
 
 	for _, item := range testData {
@@ -54,7 +64,10 @@ func TestCache_Set(t *testing.T) {
 		{name: "c4", data: []byte("ccc4"), wantOK: true},
 	}
 
-	cache := NewCache[string, []byte](300, slices.Clone)
+	cache, err := NewCache[string, []byte](config, slices.Clone)
+	if err != nil {
+		t.Fatalf("NewCache[string, []byte]: %v", err)
+	}
 	defer cache.Close()
 
 	for _, val := range testData {
@@ -87,7 +100,12 @@ func TestCache_Set(t *testing.T) {
 
 func TestCache_Delete(t *testing.T) {
 	dKey := "dKey"
-	cache := NewCache[string, []byte](3, slices.Clone)
+	c := config
+	c.Capacity = 3
+	cache, err := NewCache[string, []byte](c, slices.Clone)
+	if err != nil {
+		t.Fatalf("NewCache[string, []byte]: %v", err)
+	}
 	defer cache.Close()
 
 	cache.Set(dKey, []byte("asdfasdf"), 30*time.Second)
@@ -115,7 +133,10 @@ func TestCache_Delete(t *testing.T) {
 
 func TestCache_Len(t *testing.T) {
 	t.Run("проверка Len", func(t *testing.T) {
-		cache := NewCache[string, []byte](3, slices.Clone)
+		cache, err := NewCache[string, []byte](config, slices.Clone)
+		if err != nil {
+			t.Fatalf("NewCache[string, []byte]: %v", err)
+		}
 		defer cache.Close()
 		cl := cache.Len()
 		if cl != 0 {
@@ -126,12 +147,15 @@ func TestCache_Len(t *testing.T) {
 
 func TestCache_Mutation(t *testing.T) {
 	t.Run("проверка Mutation", func(t *testing.T) {
-		c := NewCache[string, []byte](3, slices.Clone)
-		defer c.Close()
+		cache, err := NewCache[string, []byte](config, slices.Clone)
+		if err != nil {
+			t.Fatalf("NewCache[string, []byte]: %v", err)
+		}
+		defer cache.Close()
 		buf := []byte("hello")
-		c.Set("k", buf, 30*time.Second)
+		cache.Set("k", buf, 30*time.Second)
 		buf[0] = 'J'
-		current, _ := c.Get("k")
+		current, _ := cache.Get("k")
 
 		if bytes.Equal(current, buf) {
 			t.Errorf("Values equal. Cache value = %d, buf value = %d", current, buf)
@@ -140,13 +164,16 @@ func TestCache_Mutation(t *testing.T) {
 	})
 
 	t.Run("проверка Mutation", func(t *testing.T) {
-		c := NewCache[string, []byte](3, slices.Clone)
-		defer c.Close()
-		c.Set("k", []byte("hello"), 30*time.Second)
-		current, _ := c.Get("k")
+		cache, err := NewCache[string, []byte](config, slices.Clone)
+		if err != nil {
+			t.Fatalf("NewCache[string, []byte]: %v", err)
+		}
+		defer cache.Close()
+		cache.Set("k", []byte("hello"), 30*time.Second)
+		current, _ := cache.Get("k")
 		current[0] = 's'
 
-		newCurrent, _ := c.Get("k")
+		newCurrent, _ := cache.Get("k")
 
 		if current[0] == newCurrent[0] {
 			t.Errorf("Values equal. Cache value = %d, buf value = %d", current[0], newCurrent[0])
@@ -156,16 +183,19 @@ func TestCache_Mutation(t *testing.T) {
 func TestCache_Concurrent(t *testing.T) {
 	count := 2000
 	t.Run("Race", func(t *testing.T) {
-		c := NewCache[string, []byte](3, slices.Clone)
-		defer c.Close()
+		cache, err := NewCache[string, []byte](config, slices.Clone)
+		if err != nil {
+			t.Fatalf("NewCache[string, []byte]: %v", err)
+		}
+		defer cache.Close()
 		wg := sync.WaitGroup{}
 		wg.Add(count)
 		for index := range count {
 			go func() {
 				defer wg.Done()
 				s := strconv.Itoa(index)
-				c.Set("k"+s, []byte("hello"+s), 30*time.Second)
-				c.Get("k" + s)
+				cache.Set("k"+s, []byte("hello"+s), 30*time.Second)
+				cache.Get("k" + s)
 			}()
 		}
 		wg.Wait()
@@ -205,17 +235,22 @@ func TestCache_TTL(t *testing.T) {
 
 	for _, value := range testData {
 		t.Run(value.name, func(t *testing.T) {
+			conf := config
 			fakeC := fakeClock{fake: time.Now()}
-			c := newCache[string, []byte](3, &fakeC, slices.Clone)
-			defer c.Close()
-			c.Set("k", []byte("hello"), value.initTTL)
+			conf.Clock = &fakeC
+			cache, err := NewCache[string, []byte](conf, slices.Clone)
+			if err != nil {
+				t.Fatalf("NewCache[string, []byte]: %v", err)
+			}
+			defer cache.Close()
+			cache.Set("k", []byte("hello"), value.initTTL)
 			fakeC.Advance(value.checkFirstTTL)
-			val, exist := c.Get("k")
+			val, exist := cache.Get("k")
 			if !exist {
 				t.Errorf("First ttl check. Val '%s' is exist: %v, want %v", val, exist, value.checkSecondMustExist)
 			}
 			fakeC.Advance(value.checkSecondTTL - value.checkFirstTTL)
-			val, exist = c.Get("k")
+			val, exist = cache.Get("k")
 			if exist != value.checkSecondMustExist {
 				t.Errorf("Second ttl check. Val '%s' is exist: %v, want %v", val, exist, value.checkSecondMustExist)
 			}
@@ -242,10 +277,13 @@ func (f *fakeClock) Now() time.Time {
 
 func TestCache_Close(t *testing.T) {
 	t.Run("Close", func(t *testing.T) {
-		c := NewCache[string, []byte](3, slices.Clone)
+		cache, err := NewCache[string, []byte](config, slices.Clone)
+		if err != nil {
+			t.Fatalf("NewCache[string, []byte]: %v", err)
+		}
 		ch := make(chan struct{})
 		go func() {
-			c.Close()
+			cache.Close()
 			close(ch)
 		}()
 		ticker := time.NewTicker(1 * time.Second)
@@ -260,16 +298,21 @@ func TestCache_Close(t *testing.T) {
 }
 
 func TestCache_Cleaner(t *testing.T) {
+	conf := config
 	fakeC := fakeClock{fake: time.Now()}
-	c := newCache[string, []byte](3, &fakeC, slices.Clone)
-	defer c.Close()
+	conf.Clock = &fakeC
+	cache, err := NewCache[string, []byte](conf, slices.Clone)
+	if err != nil {
+		t.Fatalf("NewCache[string, []byte]: %v", err)
+	}
+	defer cache.Close()
 	t.Run("Cleaner", func(t *testing.T) {
-		c.Set("k1", []byte("hello"), 5*time.Second)
-		c.Set("k2", []byte("hello"), InfinityTTL)
+		cache.Set("k1", []byte("hello"), 5*time.Second)
+		cache.Set("k2", []byte("hello"), InfinityTTL)
 
 		fakeC.Advance(6 * time.Second)
-		c.removeExpired()
-		l := c.Len()
+		cache.removeExpired()
+		l := cache.Len()
 		if l != 1 {
 			t.Errorf("Cache len is not valid. Len %v, wait 1", l)
 		}
@@ -277,8 +320,14 @@ func TestCache_Cleaner(t *testing.T) {
 }
 
 func TestCache_PorVit(t *testing.T) {
+	conf := config
 	fakeC := fakeClock{fake: time.Now()}
-	cache := newCache[string, []byte](3, &fakeC, slices.Clone)
+	conf.Clock = &fakeC
+	conf.Capacity = 3
+	cache, err := NewCache[string, []byte](conf, slices.Clone)
+	if err != nil {
+		t.Fatalf("NewCache[string, []byte]: %v", err)
+	}
 	defer cache.Close()
 	t.Run("Порядок вытеснения", func(t *testing.T) {
 		cache.Set("a", []byte("Ahello"), 5*time.Second)
@@ -311,8 +360,14 @@ func TestCache_PorVit(t *testing.T) {
 }
 
 func TestCache_Invariant(t *testing.T) {
+	conf := config
 	fakeC := fakeClock{fake: time.Now()}
-	cache := newCache[string, []byte](3, &fakeC, slices.Clone)
+	conf.Clock = &fakeC
+	conf.Capacity = 3
+	cache, err := NewCache[string, []byte](conf, slices.Clone)
+	if err != nil {
+		t.Fatalf("NewCache[string, []byte]: %v", err)
+	}
 	defer cache.Close()
 
 	ttt := 5 * time.Second
@@ -347,8 +402,14 @@ func checkInvariant[K comparable, V any](t *testing.T, c *Cache[K, V]) {
 }
 
 func TestCache_Set2(t *testing.T) {
+	conf := config
 	fakeC := fakeClock{fake: time.Now()}
-	cache := newCache[string, []byte](3, &fakeC, slices.Clone)
+	conf.Clock = &fakeC
+	conf.Capacity = 3
+	cache, err := NewCache[string, []byte](conf, slices.Clone)
+	if err != nil {
+		t.Fatalf("NewCache[string, []byte]: %v", err)
+	}
 	defer cache.Close()
 	t.Run("TestCache_Set2", func(t *testing.T) {
 		cache.Set("a", []byte("Ahello"), 300*time.Minute)
@@ -383,7 +444,10 @@ func TestCache_OtherTypes(t *testing.T) {
 		k int
 	}
 
-	cache := NewCache[MySomeKey, MySomeData](3, nil)
+	cache, err := NewCache[MySomeKey, MySomeData](config, nil)
+	if err != nil {
+		t.Fatalf("NewCache[string, []byte]: %v", err)
+	}
 	defer cache.Close()
 
 	dKey := MySomeKey{
@@ -417,4 +481,60 @@ func TestCache_OtherTypes(t *testing.T) {
 		}
 	})
 
+}
+
+func TestCache_Config(t *testing.T) {
+	t.Run("Default config", func(t *testing.T) {
+		defaultConfig := ConfigCache{}
+		cache, err := NewCache[int, int](defaultConfig, nil)
+		if err != nil {
+			t.Fatalf("NewCache[int, int]() error = %v, want nil", err)
+		}
+		defer cache.Close()
+
+		switch {
+		case cache.config.Capacity != 100:
+			t.Fatalf("Capacity %v, want 100", cache.config.Capacity)
+		case cache.config.CleanerInterval != time.Minute*5:
+			t.Fatalf("CleanerInterval %v, want %v", cache.config.CleanerInterval, time.Minute*5)
+		case cache.config.DefaultTTL != time.Minute*30:
+			t.Fatalf("DefaultTTL %v, want %v", cache.config.DefaultTTL, time.Minute*30)
+		default:
+		}
+	})
+	t.Run("Capacity is -1", func(t *testing.T) {
+		invalidConfig := config
+		invalidConfig.Capacity = -1
+		cache, err := NewCache[int, int](invalidConfig, nil)
+		if err == nil {
+			t.Fatalf("NewCache[int, int]() error = %v, want error", err)
+		}
+		if cache != nil {
+			cache.Close()
+		}
+	})
+	t.Run("DefaultTTL is -1", func(t *testing.T) {
+		invalidConfig := config
+		invalidConfig.DefaultTTL = -1
+		cache, err := NewCache[int, int](invalidConfig, nil)
+		if err == nil {
+			t.Fatalf("NewCache[int, int]() error = %v, want error", err)
+		}
+
+		if cache != nil {
+			cache.Close()
+		}
+	})
+	t.Run("CleanerInterval is -1", func(t *testing.T) {
+		invalidConfig := config
+		invalidConfig.CleanerInterval = -1
+		cache, err := NewCache[int, int](invalidConfig, nil)
+		if err == nil {
+			t.Fatalf("NewCache[int, int]() error = %v, want error", err)
+		}
+
+		if cache != nil {
+			cache.Close()
+		}
+	})
 }
