@@ -538,3 +538,49 @@ func TestCache_Config(t *testing.T) {
 		}
 	})
 }
+
+func BenchmarkCache_Get(b *testing.B) {
+
+	itemsCounter := 10000000
+	cache, err := NewCache[int, int](ConfigCache{Capacity: itemsCounter}, nil)
+
+	if err != nil {
+		b.Fatalf("NewCache[int, int]() error = %v, want nil", err)
+	}
+	defer cache.Close()
+	cache.Set(1, 1, 5*time.Minute)
+	for b.Loop() {
+		cache.Get(1)
+	}
+}
+func BenchmarkCache_GetBytes(b *testing.B) {
+
+	itemsCounter := 10000000
+	cache, err := NewCache[string, []byte](ConfigCache{Capacity: itemsCounter}, slices.Clone)
+
+	if err != nil {
+		b.Fatalf("NewCache[int, int]() error = %v, want nil", err)
+	}
+	defer cache.Close()
+	cache.Set("hi", []byte("hello"), 5*time.Minute)
+	for b.Loop() {
+		cache.Get("hi")
+	}
+}
+
+func BenchmarkCache_GetParallel(b *testing.B) {
+
+	itemsCounter := 10000000
+	cache, err := NewCache[string, []byte](ConfigCache{Capacity: itemsCounter}, slices.Clone)
+
+	if err != nil {
+		b.Fatalf("NewCache[string, []byte]() error = %v, want nil", err)
+	}
+	defer cache.Close()
+	cache.Set("hi", []byte("hello"), 5*time.Minute)
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			cache.Get("hi")
+		}
+	})
+}
