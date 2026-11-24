@@ -3,6 +3,7 @@ package cache
 import (
 	"bytes"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -23,7 +24,7 @@ func TestCache_Get(t *testing.T) {
 		{name: "zzz", data: nil, wantOK: false},
 	}
 
-	cache := NewCache(300)
+	cache := NewCache[string, []byte](300, slices.Clone)
 	defer cache.Close()
 
 	for _, item := range testData {
@@ -53,7 +54,7 @@ func TestCache_Set(t *testing.T) {
 		{name: "c4", data: []byte("ccc4"), wantOK: true},
 	}
 
-	cache := NewCache(300)
+	cache := NewCache[string, []byte](300, slices.Clone)
 	defer cache.Close()
 
 	for _, val := range testData {
@@ -86,7 +87,7 @@ func TestCache_Set(t *testing.T) {
 
 func TestCache_Delete(t *testing.T) {
 	dKey := "dKey"
-	cache := NewCache(3)
+	cache := NewCache[string, []byte](3, slices.Clone)
 	defer cache.Close()
 
 	cache.Set(dKey, []byte("asdfasdf"), 30*time.Second)
@@ -114,7 +115,7 @@ func TestCache_Delete(t *testing.T) {
 
 func TestCache_Len(t *testing.T) {
 	t.Run("проверка Len", func(t *testing.T) {
-		cache := NewCache(3)
+		cache := NewCache[string, []byte](3, slices.Clone)
 		defer cache.Close()
 		cl := cache.Len()
 		if cl != 0 {
@@ -125,7 +126,7 @@ func TestCache_Len(t *testing.T) {
 
 func TestCache_Mutation(t *testing.T) {
 	t.Run("проверка Mutation", func(t *testing.T) {
-		c := NewCache(3)
+		c := NewCache[string, []byte](3, slices.Clone)
 		defer c.Close()
 		buf := []byte("hello")
 		c.Set("k", buf, 30*time.Second)
@@ -139,7 +140,7 @@ func TestCache_Mutation(t *testing.T) {
 	})
 
 	t.Run("проверка Mutation", func(t *testing.T) {
-		c := NewCache(3)
+		c := NewCache[string, []byte](3, slices.Clone)
 		defer c.Close()
 		c.Set("k", []byte("hello"), 30*time.Second)
 		current, _ := c.Get("k")
@@ -155,7 +156,7 @@ func TestCache_Mutation(t *testing.T) {
 func TestCache_Concurrent(t *testing.T) {
 	count := 2000
 	t.Run("Race", func(t *testing.T) {
-		c := NewCache(3)
+		c := NewCache[string, []byte](3, slices.Clone)
 		defer c.Close()
 		wg := sync.WaitGroup{}
 		wg.Add(count)
@@ -205,7 +206,7 @@ func TestCache_TTL(t *testing.T) {
 	for _, value := range testData {
 		t.Run(value.name, func(t *testing.T) {
 			fakeC := fakeClock{fake: time.Now()}
-			c := newCache(3, &fakeC)
+			c := newCache[string, []byte](3, &fakeC, slices.Clone)
 			defer c.Close()
 			c.Set("k", []byte("hello"), value.initTTL)
 			fakeC.Advance(value.checkFirstTTL)
@@ -241,7 +242,7 @@ func (f *fakeClock) Now() time.Time {
 
 func TestCache_Close(t *testing.T) {
 	t.Run("Close", func(t *testing.T) {
-		c := NewCache(3)
+		c := NewCache[string, []byte](3, slices.Clone)
 		ch := make(chan struct{})
 		go func() {
 			c.Close()
@@ -260,7 +261,7 @@ func TestCache_Close(t *testing.T) {
 
 func TestCache_Cleaner(t *testing.T) {
 	fakeC := fakeClock{fake: time.Now()}
-	c := newCache(3, &fakeC)
+	c := newCache[string, []byte](3, &fakeC, slices.Clone)
 	defer c.Close()
 	t.Run("Cleaner", func(t *testing.T) {
 		c.Set("k1", []byte("hello"), 5*time.Second)
@@ -275,9 +276,9 @@ func TestCache_Cleaner(t *testing.T) {
 	})
 }
 
-func TestCache_ПорядокВытеснения(t *testing.T) {
+func TestCache_PorVit(t *testing.T) {
 	fakeC := fakeClock{fake: time.Now()}
-	cache := newCache(3, &fakeC)
+	cache := newCache[string, []byte](3, &fakeC, slices.Clone)
 	defer cache.Close()
 	t.Run("Порядок вытеснения", func(t *testing.T) {
 		cache.Set("a", []byte("Ahello"), 5*time.Second)
@@ -311,7 +312,7 @@ func TestCache_ПорядокВытеснения(t *testing.T) {
 
 func TestCache_Invariant(t *testing.T) {
 	fakeC := fakeClock{fake: time.Now()}
-	cache := newCache(5, &fakeC)
+	cache := newCache[string, []byte](3, &fakeC, slices.Clone)
 	defer cache.Close()
 
 	ttt := 5 * time.Second
@@ -333,21 +334,21 @@ func TestCache_Invariant(t *testing.T) {
 	})
 }
 
-func checkInvariant(t *testing.T, c *Cache) {
+func checkInvariant[K comparable, V any](t *testing.T, c *Cache[K, V]) {
 	t.Helper()
 	if len(c.cache) != c.data.Len() {
 		t.Fatalf("Cache len = %d, want %d", len(c.cache), c.data.Len())
 	}
 	for e := c.data.Front(); e != nil; e = e.Next() {
-		if c.cache[e.Value.(Data).key] != e {
-			t.Fatalf("Не выполнено условие:мапа по ключу этого узла указывает именно на этот узел %v  %v", c.cache[e.Value.(Data).key], e)
+		if c.cache[e.Value.(Data[K, V]).key] != e {
+			t.Fatalf("Не выполнено условие:мапа по ключу этого узла указывает именно на этот узел %v  %v", c.cache[e.Value.(Data[K, V]).key], e)
 		}
 	}
 }
 
 func TestCache_Set2(t *testing.T) {
 	fakeC := fakeClock{fake: time.Now()}
-	cache := newCache(3, &fakeC)
+	cache := newCache[string, []byte](3, &fakeC, slices.Clone)
 	defer cache.Close()
 	t.Run("TestCache_Set2", func(t *testing.T) {
 		cache.Set("a", []byte("Ahello"), 300*time.Minute)
@@ -371,4 +372,49 @@ func TestCache_Set2(t *testing.T) {
 		}
 
 	})
+}
+
+func TestCache_OtherTypes(t *testing.T) {
+	type MySomeData struct {
+		d string
+	}
+
+	type MySomeKey struct {
+		k int
+	}
+
+	cache := NewCache[MySomeKey, MySomeData](3, nil)
+	defer cache.Close()
+
+	dKey := MySomeKey{
+		k: 1,
+	}
+	dData := MySomeData{
+		d: "ok",
+	}
+
+	cache.Set(dKey, dData, 30*time.Second)
+
+	t.Run("Get существующего ключа отдаёт структуру", func(t *testing.T) {
+		data, exist := cache.Get(dKey)
+		if data.d != dData.d || !exist {
+			t.Errorf("Get error got data %v, want data %v, got exist %v, want exist %v", data, dData, exist, true)
+		}
+	})
+	t.Run("Get отсутствующего отдаёт zero value и false", func(t *testing.T) {
+		nokey := MySomeKey{
+			k: 123,
+		}
+
+		data, exist := cache.Get(nokey)
+		if exist {
+			t.Errorf("Get error got exist %v, want exist %v", exist, false)
+		}
+
+		var zero MySomeData
+		if data != zero {
+			t.Errorf("Get error got data %v, want data %v", data, zero)
+		}
+	})
+
 }

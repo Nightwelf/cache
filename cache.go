@@ -2,7 +2,6 @@ package cache
 
 import (
 	"container/list"
-	"slices"
 	"sync"
 	"time"
 )
@@ -12,20 +11,21 @@ const (
 	UnsetTTL    time.Duration = 0
 )
 
-type Data struct {
-	key  string
-	data []byte
+type Data[K comparable, V any] struct {
+	key  K
+	data V
 	ttl  time.Time
 }
 
-type Cache struct {
-	cache      map[string]*list.Element
+type Cache[K comparable, V any] struct {
+	cache      map[K]*list.Element
 	data       *list.List
 	max        int
 	defaultTTL time.Duration
 	mutex      sync.Mutex
 	clock      clock
 	cleaner    cleaner
+	clone      func(object V) V
 }
 
 type cleaner struct {
@@ -35,13 +35,19 @@ type cleaner struct {
 	wg     sync.WaitGroup
 }
 
-func NewCache(max int) *Cache {
-	return newCache(max, realClock{})
+func NewCache[K comparable, V any](max int, clone func(object V) V) *Cache[K, V] {
+	return newCache[K, V](max, realClock{}, clone)
 }
 
-func newCache(max int, clk clock) *Cache {
-	cache := &Cache{
-		cache:      make(map[string]*list.Element),
+func newCache[K comparable, V any](max int, clk clock, clone func(object V) V) *Cache[K, V] {
+	cl := clone
+	if clone == nil {
+		cl = func(object V) V {
+			return object
+		}
+	}
+	cache := &Cache[K, V]{
+		cache:      make(map[K]*list.Element),
 		data:       list.New(),
 		max:        max,
 		defaultTTL: time.Minute * 30,
@@ -49,6 +55,7 @@ func newCache(max int, clk clock) *Cache {
 		cleaner: cleaner{ticker: time.NewTicker(5 * time.Second),
 			stop: make(chan struct{}),
 		},
+		clone: cl,
 	}
 	cache.cleaner.wg.Add(1)
 	go func() {
@@ -63,18 +70,17 @@ func newCache(max int, clk clock) *Cache {
 
 		}
 	}()
-
 	return cache
 }
 
-func (c *Cache) removeExpired() {
+func (c *Cache[K, V]) removeExpired() {
 	currentTime := c.clock.Now()
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 	for k, v := range c.cache {
 		switch {
-		case v.Value.(Data).ttl.IsZero():
-		case currentTime.After(v.Value.(Data).ttl):
+		case v.Value.(Data[K, V]).ttl.IsZero():
+		case currentTime.After(v.Value.(Data[K, V]).ttl):
 			delete(c.cache, k)
 			c.data.Remove(v)
 		}
@@ -82,7 +88,7 @@ func (c *Cache) removeExpired() {
 }
 
 // Close Полностью закрывает кэш как на запись так и на чтение
-func (c *Cache) Close() {
+func (c *Cache[K, V]) Close() {
 	c.cleaner.once.Do(func() {
 		c.cleaner.ticker.Stop()
 		close(c.cleaner.stop)
@@ -97,7 +103,7 @@ func (c *Cache) Close() {
 // После Close ничего не делает.
 // Проверяет наличие просроченных из 5 случайных элементов и удаляет 1 если найдет
 // Если не попал в просроченный, то удаляет последний в списке - может вылететь живая запись
-func (c *Cache) Set(key string, data []byte, ttl time.Duration) {
+func (c *Cache[K, V]) Set(key K, data V, ttl time.Duration) {
 	if c.closed() {
 		return
 	}
@@ -112,9 +118,9 @@ func (c *Cache) Set(key string, data []byte, ttl time.Duration) {
 				break
 			}
 			switch {
-			case val.Value.(Data).ttl.IsZero():
-			case currentTime.After(val.Value.(Data).ttl):
-				delete(c.cache, val.Value.(Data).key)
+			case val.Value.(Data[K, V]).ttl.IsZero():
+			case currentTime.After(val.Value.(Data[K, V]).ttl):
+				delete(c.cache, val.Value.(Data[K, V]).key)
 				c.data.Remove(val)
 				deleted = true
 			}
@@ -126,14 +132,14 @@ func (c *Cache) Set(key string, data []byte, ttl time.Duration) {
 		if !deleted {
 			ptr := c.data.Back()
 			if ptr != nil {
-				delete(c.cache, ptr.Value.(Data).key)
+				delete(c.cache, ptr.Value.(Data[K, V]).key)
 				c.data.Remove(ptr)
 			}
 		}
 	}
 
-	item := Data{
-		data: slices.Clone(data),
+	item := Data[K, V]{
+		data: c.clone(data),
 		key:  key,
 	}
 
@@ -157,9 +163,10 @@ func (c *Cache) Set(key string, data []byte, ttl time.Duration) {
 
 // Get Дает элемент и существует ли он
 // Если кэш закрыт, то им нельзя пользоваться
-func (c *Cache) Get(key string) ([]byte, bool) {
+func (c *Cache[K, V]) Get(key K) (V, bool) {
+	var zero V
 	if c.closed() {
-		return nil, false
+		return zero, false
 	}
 
 	c.mutex.Lock()
@@ -167,23 +174,23 @@ func (c *Cache) Get(key string) ([]byte, bool) {
 	refToItem, exist := c.cache[key]
 
 	if !exist {
-		return nil, false
+		return zero, false
 	}
 
-	item := refToItem.Value.(Data)
+	item := refToItem.Value.(Data[K, V])
 
 	if !item.ttl.IsZero() && c.clock.Now().After(item.ttl) {
 		delete(c.cache, key)
 		c.data.Remove(refToItem)
-		return nil, false
+		return zero, false
 	}
 	c.data.MoveToFront(refToItem)
-	return slices.Clone(item.data), exist
+	return c.clone(item.data), exist
 }
 
 // Delete Удаляет элемент кэша
 // Если кэш закрыт, то им нельзя пользоваться
-func (c *Cache) Delete(key string) {
+func (c *Cache[K, V]) Delete(key K) {
 	if c.closed() {
 		return
 	}
@@ -199,7 +206,7 @@ func (c *Cache) Delete(key string) {
 
 // Len Возвращает даже те, что просрочены
 // Если кэш закрыт, то им нельзя пользоваться
-func (c *Cache) Len() int {
+func (c *Cache[K, V]) Len() int {
 	if c.closed() {
 		return 0
 	}
@@ -208,7 +215,7 @@ func (c *Cache) Len() int {
 	return len(c.cache)
 }
 
-func (c *Cache) closed() bool {
+func (c *Cache[K, V]) closed() bool {
 
 	select {
 	case <-c.cleaner.stop:
