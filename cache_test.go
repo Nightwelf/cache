@@ -584,3 +584,64 @@ func BenchmarkCache_GetParallel(b *testing.B) {
 		}
 	})
 }
+
+func BenchmarkCache_Set(b *testing.B) {
+	itemsCounter := 10000000
+	cache, err := NewCache[string, []byte](ConfigCache{Capacity: itemsCounter}, slices.Clone)
+
+	if err != nil {
+		b.Fatalf("NewCache[string, []byte]() error = %v, want nil", err)
+	}
+	defer cache.Close()
+
+	keys, data := keysData()
+
+	i := 0
+	b.ResetTimer()
+	for b.Loop() {
+		key := i % len(keys)
+		cache.Set(keys[key], data[key], 5*time.Minute)
+		i++
+	}
+}
+
+func keysData() ([]string, [][]byte) {
+	var keys []string
+	var data [][]byte
+	for i := range 1000 {
+		key := strconv.Itoa(i)
+		keys = append(keys, key)
+		data = append(data, []byte(key))
+	}
+
+	return keys, data
+}
+
+func BenchmarkCache_Mixed(b *testing.B) {
+	itemsCounter := 10000000
+	cache, err := NewCache[string, []byte](ConfigCache{Capacity: itemsCounter}, slices.Clone)
+
+	if err != nil {
+		b.Fatalf("NewCache[string, []byte]() error = %v, want nil", err)
+	}
+	defer cache.Close()
+
+	keys, data := keysData()
+
+	for _, v := range keys {
+		cache.Set(v, []byte(v), 5*time.Minute)
+	}
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		i := 0
+		for pb.Next() {
+			key := i % len(keys)
+			if i%10 == 0 {
+				cache.Set(keys[key], data[key], 5*time.Minute)
+			} else {
+				cache.Get(keys[key])
+			}
+			i++
+		}
+	})
+}
