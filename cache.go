@@ -53,41 +53,17 @@ func NewCache[K comparable, V any](config ConfigCache, clone func(object V) V) (
 		}
 	}
 
-	c := config
+	validConfig, err := validateConfig(config)
 
-	switch {
-	case c.Capacity < 0:
-		return nil, errors.New("cache capacity must be positive")
-	case c.Capacity == 0:
-		c.Capacity = 100
-	default:
-	}
-
-	switch {
-	case c.CleanerInterval < 0:
-		return nil, errors.New("cleaner interval must be positive")
-	case c.CleanerInterval == 0:
-		c.CleanerInterval = time.Minute * 5
-	default:
-	}
-
-	switch {
-	case c.DefaultTTL < 0:
-		return nil, errors.New("default ttl must be positive")
-	case c.DefaultTTL == 0:
-		c.DefaultTTL = time.Minute * 30
-	default:
-	}
-
-	if c.Clock == nil {
-		c.Clock = realClock{}
+	if err != nil {
+		return nil, err
 	}
 
 	cache := &Cache[K, V]{
 		cache:  make(map[K]*list.Element),
 		data:   list.New(),
-		config: c,
-		cleaner: cleaner{ticker: time.NewTicker(c.CleanerInterval),
+		config: validConfig,
+		cleaner: cleaner{ticker: time.NewTicker(validConfig.CleanerInterval),
 			stop: make(chan struct{}),
 		},
 		clone: cl,
@@ -106,6 +82,39 @@ func NewCache[K comparable, V any](config ConfigCache, clone func(object V) V) (
 		}
 	}()
 	return cache, nil
+}
+
+func validateConfig(config ConfigCache) (ConfigCache, error) {
+
+	switch {
+	case config.Capacity < 0:
+		return ConfigCache{}, errors.New("cache capacity must be positive")
+	case config.Capacity == 0:
+		config.Capacity = 100
+	default:
+	}
+
+	switch {
+	case config.CleanerInterval < 0:
+		return ConfigCache{}, errors.New("cleaner interval must be positive")
+	case config.CleanerInterval == 0:
+		config.CleanerInterval = time.Minute * 5
+	default:
+	}
+
+	switch {
+	case config.DefaultTTL < 0:
+		return ConfigCache{}, errors.New("default ttl must be positive")
+	case config.DefaultTTL == 0:
+		config.DefaultTTL = time.Minute * 30
+	default:
+	}
+
+	if config.Clock == nil {
+		config.Clock = realClock{}
+	}
+
+	return config, nil
 }
 
 func (c *Cache[K, V]) removeExpired() {

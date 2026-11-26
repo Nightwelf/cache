@@ -16,16 +16,26 @@ func NewShardedCache[K comparable, V any](shardsCount int, config ConfigCache, c
 		return nil, errors.New("shards count must be greater than zero")
 	}
 
-	config.Capacity += config.Capacity % shardsCount
-	config.Capacity = config.Capacity / shardsCount
+	validConfig, err := validateConfig(config)
+	if err != nil {
+		return nil, err
+	}
+
+	k := validConfig.Capacity % shardsCount
+	if k != 0 {
+		validConfig.Capacity = (validConfig.Capacity + (shardsCount - k)) / shardsCount
+	} else {
+		validConfig.Capacity = validConfig.Capacity / shardsCount
+	}
 
 	s := ShardedCache[K, V]{
 		seed: maphash.MakeSeed(),
 	}
 
 	for range shardsCount {
-		c, err := NewCache[K, V](config, clone)
+		c, err := NewCache[K, V](validConfig, clone)
 		if err != nil {
+			s.Close()
 			return nil, err
 		}
 		s.shards = append(s.shards, c)
@@ -37,6 +47,12 @@ func NewShardedCache[K comparable, V any](shardsCount int, config ConfigCache, c
 func (s *ShardedCache[K, V]) selectShard(key K) *Cache[K, V] {
 	selected := maphash.Comparable(s.seed, key) % uint64(len(s.shards))
 	return s.shards[selected]
+}
+
+func (s *ShardedCache[K, V]) Close() {
+	for _, shard := range s.shards {
+		shard.Close()
+	}
 }
 
 func (s *ShardedCache[K, V]) Set(key K, data V, ttl time.Duration) {
