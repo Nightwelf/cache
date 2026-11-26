@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,6 +33,38 @@ type Cache[K comparable, V any] struct {
 	cleaner cleaner
 	clone   func(object V) V
 	config  ConfigCache
+	stat    atomicStat
+}
+
+type atomicStat struct {
+	// попадания
+	hits atomic.Int64
+	// промахи
+	misses atomic.Int64
+	// вытеснения
+	evictions atomic.Int64
+	// истечения
+	expirations atomic.Int64
+}
+
+func (a *atomicStat) Load() Stat {
+	return Stat{
+		Hits:        a.hits.Load(),
+		Misses:      a.misses.Load(),
+		Evictions:   a.evictions.Load(),
+		Expirations: a.expirations.Load(),
+	}
+}
+
+type Stat struct {
+	// попадания
+	Hits int64
+	// промахи
+	Misses int64
+	// вытеснения
+	Evictions int64
+	// истечения
+	Expirations int64
 }
 
 type cleaner struct {
@@ -117,6 +150,9 @@ func validateConfig(config ConfigCache) (ConfigCache, error) {
 	return config, nil
 }
 
+func (c *Cache[K, V]) Stats() Stat {
+	return c.stat.Load()
+}
 func (c *Cache[K, V]) removeExpired() {
 	currentTime := c.config.Clock.Now()
 	c.mutex.Lock()
@@ -127,6 +163,7 @@ func (c *Cache[K, V]) removeExpired() {
 		case currentTime.After(v.Value.(Data[K, V]).ttl):
 			delete(c.cache, k)
 			c.data.Remove(v)
+			c.stat.expirations.Add(1)
 		}
 	}
 }
@@ -173,6 +210,7 @@ func (c *Cache[K, V]) Set(key K, data V, ttl time.Duration) {
 			case currentTime.After(val.Value.(Data[K, V]).ttl):
 				delete(c.cache, val.Value.(Data[K, V]).key)
 				c.data.Remove(val)
+				c.stat.expirations.Add(1)
 				deleted = true
 			}
 			if deleted {
@@ -185,6 +223,7 @@ func (c *Cache[K, V]) Set(key K, data V, ttl time.Duration) {
 			if ptr != nil {
 				delete(c.cache, ptr.Value.(Data[K, V]).key)
 				c.data.Remove(ptr)
+				c.stat.evictions.Add(1)
 			}
 		}
 	}
@@ -222,6 +261,7 @@ func (c *Cache[K, V]) Get(key K) (V, bool) {
 	refToItem, exist := c.cache[key]
 
 	if !exist {
+		c.stat.misses.Add(1)
 		return zero, false
 	}
 
@@ -230,9 +270,12 @@ func (c *Cache[K, V]) Get(key K) (V, bool) {
 	if !item.ttl.IsZero() && t.After(item.ttl) {
 		delete(c.cache, key)
 		c.data.Remove(refToItem)
+		c.stat.misses.Add(1)
+		c.stat.expirations.Add(1)
 		return zero, false
 	}
 	c.data.MoveToFront(refToItem)
+	c.stat.hits.Add(1)
 	return c.clone(item.data), exist
 }
 
