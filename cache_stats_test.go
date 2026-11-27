@@ -7,7 +7,10 @@ import (
 )
 
 func TestCache_StatsConcurrent(t *testing.T) {
-	cache, err := NewCache[int, int](ConfigCache{Capacity: 200}, nil)
+	conf := ConfigCache{Capacity: 200}
+	fakeC := fakeClock{fake: time.Now()}
+	conf.Clock = &fakeC
+	cache, err := NewCache[int, int](conf, nil)
 
 	if err != nil {
 		t.Fatalf("NewCache[int, int() error = %v, want nil", err)
@@ -15,9 +18,13 @@ func TestCache_StatsConcurrent(t *testing.T) {
 	defer cache.Close()
 
 	for i := range 100 {
-		cache.Set(i, i, 5*time.Minute)
+		if i%2 > 0 {
+			cache.Set(i, i, 1*time.Minute)
+		} else {
+			cache.Set(i, i, 5*time.Minute)
+		}
 	}
-
+	fakeC.Advance(2 * time.Minute)
 	const goroutines = 16
 	const getsPerGoroutine = 1000
 	var wg sync.WaitGroup
@@ -34,6 +41,9 @@ func TestCache_StatsConcurrent(t *testing.T) {
 
 	stat := cache.Stats()
 	if stat.Hits+stat.Misses != goroutines*getsPerGoroutine {
-		t.Errorf("stat.Hits: %v, stat.Misses: %v, stat.Hits + stat.Misses: %v, goroutines*getsPerGoroutine: %v", stat.Hits, stat.Misses, stat.Hits+stat.Misses, goroutines*getsPerGoroutine)
+		t.Errorf("Hits: %v, Misses: %v, Hits + Misses: %v, goroutines*getsPerGoroutine: %v", stat.Hits, stat.Misses, stat.Hits+stat.Misses, goroutines*getsPerGoroutine)
+	}
+	if stat.Expirations != 50 {
+		t.Errorf("Expirations = %v, want 50", stat.Expirations)
 	}
 }
