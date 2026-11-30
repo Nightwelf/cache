@@ -395,8 +395,8 @@ func checkInvariant[K comparable, V any](t *testing.T, c *Cache[K, V]) {
 		t.Fatalf("Cache len = %d, want %d", len(c.cache), c.data.Len())
 	}
 	for e := c.data.Front(); e != nil; e = e.Next() {
-		if c.cache[e.Value.(Data[K, V]).key] != e {
-			t.Fatalf("Не выполнено условие:мапа по ключу этого узла указывает именно на этот узел %v  %v", c.cache[e.Value.(Data[K, V]).key], e)
+		if c.cache[e.Value.(dataItem[K, V]).key] != e {
+			t.Fatalf("Не выполнено условие:мапа по ключу этого узла указывает именно на этот узел %v  %v", c.cache[e.Value.(dataItem[K, V]).key], e)
 		}
 	}
 }
