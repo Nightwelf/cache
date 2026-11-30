@@ -13,7 +13,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/nightwelf/cache"
+	"github.com/Nightwelf/cache"
 )
 
 func main() {
@@ -56,7 +56,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/nightwelf/cache"
+	"github.com/Nightwelf/cache"
 )
 
 func main() {
