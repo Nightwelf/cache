@@ -1,5 +1,102 @@
 **Кэш**
 
+## Описание
+Пакет представляет собой in-memory cache с возможностью шардирования. Разработан old-school style без AI в рамках самостоятельного обучения GO. Это моя первая разработка на GO.
+
+## Как пользоваться
+Один инстанс кэша
+
+``` go
+package main
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/nightwelf/cache"
+)
+
+func main() {
+	// Новый кэш
+	c, err := cache.NewCache[string, []byte](cache.ConfigCache{}, slices.Clone)
+
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer c.Close()
+
+	// Установить значение в кэш
+	c.Set("hello", []byte("world"), cache.UnsetTTL)
+
+	// Получить значение из кэша
+	val, exist := c.Get("hello")
+	if !exist {
+		fmt.Println("Value key 'hello' not exist")
+		return
+	}
+
+	_, exist2 := c.Get("hello2")
+	if exist2 {
+		fmt.Println("Value key 'hello2' exist")
+		return
+	}
+
+	fmt.Println("hello", string(val))
+	fmt.Println("hello2", exist2)
+}
+```
+
+Шардированный кэш
+
+``` go
+package main
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/nightwelf/cache"
+)
+
+func main() {
+	// Новый шардированный кэш
+	cs, errSharded := cache.NewShardedCache[string, []byte](5, cache.ConfigCache{}, slices.Clone)
+
+	if errSharded != nil {
+		fmt.Println(errSharded)
+		return
+	}
+
+	defer cs.Close()
+
+	// Установить значение в кэш
+	cs.Set("hello", []byte("world"), cache.UnsetTTL)
+
+	// Получить значение из кэша
+	val, exist := cs.Get("hello")
+	if !exist {
+		fmt.Println("Value key 'hello' not exist")
+		return
+	}
+
+	_, exist2 := cs.Get("hello2")
+	if exist2 {
+		fmt.Println("Value key 'hello2' exist")
+		return
+	}
+
+	fmt.Println("hello", string(val))
+	fmt.Println("hello2", exist2)
+}
+```
+
+## Устройство
+
+
+## цифры накладных расходов статистики (1-4%)
+## ограничения и что не сделано
+
 ## Бенчмарк
 
 Что меряли: смешанная нагрузка 90% Get / 10% Set, 1000 ключей,
